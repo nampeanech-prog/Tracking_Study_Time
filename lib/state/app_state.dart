@@ -375,6 +375,65 @@ class AppState extends ChangeNotifier {
         .length;
   }
 
+  /// Consecutive days (ending today, or yesterday) with a completed task.
+  int get streak {
+    final days = <DateTime>{
+      for (final t in _tasks)
+        if (t.done && t.completedAt != null) dayOnly(t.completedAt!),
+    };
+    var cursor = dayOnly(DateTime.now());
+    if (!days.contains(cursor)) {
+      cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
+    }
+    var count = 0;
+    while (days.contains(cursor)) {
+      count++;
+      cursor = DateTime(cursor.year, cursor.month, cursor.day - 1);
+    }
+    return count;
+  }
+
+  /// The last 7 days, oldest first, ending today.
+  List<DateTime> get lastSevemDays {
+    final now = DateTime.now();
+    return [
+      for (var i = 6; i >= 0; i--) DateTime(now.year, now.month, now.day - i),
+    ];
+  }
+
+  /// Completed tasks per day for [lastSevenDays].
+  List<int> get weeklyDone {
+    return [
+      for (final day in lastSevemDays)
+        _tasks
+            .where(
+              (t) =>
+                  t.done &&
+                  t.completedAt != null &&
+                  isSameday(t.completedAt!, day),
+            )
+            .length,
+    ];
+  }
+
+  int get focusMinutesThisWeek {
+    final start = lastSevemDays.first;
+    return _sessions
+        .where((s) => !s.at.isBefore(start))
+        .fold(0, (sum, s) => sum + s.minutes);
+  }
+
+  int get focusMinutesTotal => _sessions.fold(0, (sum, s) => sum + s.minutes);
+
+  /// completed task per subject
+  Map<String, int> get doneBySubject {
+    final map = <String, int>{};
+    for (final t in _tasks) {
+      if (t.done) map[t.subject] = (map[t.subject] ?? 0) + 1;
+    }
+    return map;
+  }
+
   // ---- Persist -----
   Future<void> _persist() async {
     final key = _sessionKey;
