@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:study_tracking_app/models/task.dart';
+import 'package:study_tracking_app/utils/dates.dart';
 
 class UserProfile {
   final String name;
@@ -208,5 +209,189 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _seedSample() {}
+  void _seedSample() {
+    final now = DateTime.now();
+    final soon = now.add(const Duration(hours: 1));
+    final first = DateTime(soon.year, soon.day, soon.hour);
+    _tasks = [
+      Task(
+        id: Task.newId(),
+        title: 'Review Math notes',
+        subject: 'Math',
+        dueAt: first,
+        durationMinutes: 60,
+      ),
+      Task(
+        id: Task.newId(),
+        title: 'Read chapter 3',
+        subject: 'English',
+        dueAt: DateTime(now.year, now.month, now.day + 1, 10),
+        durationMinutes: 45,
+      ),
+      Task(
+        id: Task.newId(),
+        title: 'Prepare science lab report',
+        subject: 'Science',
+        dueAt: DateTime(now.year, now.month, now.day + 2, 15),
+        durationMinutes: 90,
+        priority: Priority.high,
+      ),
+    ];
+  }
+
+  // ---- Task ----
+  List<Task> get tasks => List.unmodifiable(_tasks);
+  void addTask(Task task) {
+    _tasks.add(task);
+    _commit();
+  }
+
+  // Update task
+  void updateTask(Task task) {
+    final i = _tasks.indexWhere((t) => t.id == task.id);
+    if (i < 0) return;
+    _tasks[i] = task;
+    _commit();
+  }
+
+  /// Removes a task and returns the position it had, so it can be restored.
+  int deleteTask(String id) {
+    final i = _tasks.indexWhere((t) => t.id == id);
+    if (i < 0) return 0;
+    _tasks.removeAt(i);
+    _commit();
+    return i;
+  }
+
+  /// Restore task
+  void restoreTask(Task task, int index) {
+    if (_tasks.any((t) => t.id == task.id)) return;
+    final at = index < 0 ? 0 : (index > _tasks.length ? _tasks.length : index);
+    _tasks.insert(at, task);
+    _commit();
+  }
+
+  // Toggle
+  void toggleDone(String id) {
+    final i = _tasks.indexWhere((t) => t.id == id);
+    if (i < 0) return;
+    final t = _tasks[i];
+    _tasks[i] = t.done
+        ? t.copyWith(done: false, clearCompletedAt: true)
+        : t.copyWith(done: true, completedAt: DateTime.now());
+    _commit();
+  }
+
+  // Clear
+  void clearCompleted() {
+    _tasks.removeWhere((t) => t.done);
+    _commit();
+  }
+
+  // Reset
+  void resetData() {
+    _tasks = [];
+    _sessions = [];
+    _commit();
+  }
+
+  // Adds finished focus time, optionally to a task.
+  void logFocus({String? taskId, required int minutes}) {
+    _sessions.add(FocusSession(at: DateTime.now(), minutes: minutes));
+    if (taskId != null) {
+      final i = _tasks.indexWhere((t) => t.id == taskId);
+      if (i > 0) {
+        _tasks[i] = _tasks[i].copyWith(
+          focusMinutes: _tasks[i].focusMinutes + minutes,
+        );
+      }
+    }
+    _commit();
+  }
+
+  // ---- Setting ----
+  ThemeMode get ThemeData => _themeMode;
+  int get dailyGoal => _dailyGoal;
+
+  void setThemeMode(ThemeMode mode) {
+    _themeMode = mode;
+    unawaited(_prefs.setString('theme_mode', mode.name));
+    notifyListeners();
+  }
+
+  void setDailyGoal(int goal) {
+    _dailyGoal = goal.clamp(1, 10).toInt();
+    unawaited(_prefs.setInt('daily_goal', _dailyGoal));
+    notifyListeners();
+  }
+
+  // ---- Querise ----
+  static int _byDue(Task a, Task b) => a.dueAt.compareTo(b.dueAt);
+
+  List<Task> tasksOn(DateTime day) =>
+      _tasks.where((t) => isSameday(t.dueAt, day)).toList()..sort(_byDue);
+
+  List<Task> get todayTasks => tasksOn(DateTime.now());
+
+  int get todayPlannedMinutes =>
+      todayTasks.fold(0, (sum, t) => sum + t.durationMinutes);
+
+  /// Tasks shown on Home: everything still to do, plus anything finished
+  /// today (so a ticked task stays put instead of jumping away).
+  List<Task> get homeTasks {
+    final now = DateTime.now();
+    return _tasks
+        .where(
+          (t) =>
+              !t.done ||
+              (t.completedAt != null && isSameday(t.completedAt!, now)),
+        )
+        .toList()
+      ..sort(_byDue);
+  }
+
+  /// Overdue or due-today tasks that still need doing.
+  List<Task> get needsAttention {
+    final now = DateTime.now();
+    return _tasks
+        .where(
+          (t) => !t.done && (t.dueAt.isBefore(now) || isSameday(t.dueAt, now)),
+        )
+        .toList()
+      ..sort(_byDue);
+  }
+
+  int get overdueCount => _tasks.where((t) => t.isOverdue).length;
+
+  int get totalDone => _tasks.where((t) => t.done).length;
+
+  int get completedToday {
+    final now = DateTime.now();
+    return _tasks
+        .where(
+          (t) =>
+              t.done && t.completedAt != null && isSameday(t.completedAt!, now),
+        )
+        .length;
+  }
+
+  // ---- Persist -----
+  Future<void> _persist() async {
+    final key = _sessionKey;
+    if (key == null) return;
+    await _prefs.setString(
+      'tasks_$key',
+      jsonEncode(_tasks.map((t) => t.toJson()).toList()),
+    );
+    await _prefs.setString(
+      'tasks_$key',
+      jsonEncode(_tasks.map((s) => s.toJson()).toList()),
+    );
+  }
+
+  // Commit
+  void _commit() {
+    unawaited(_persist());
+    notifyListeners();
+  }
 }
